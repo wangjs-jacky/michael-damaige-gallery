@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import worker, { parseInput, resolveInput } from '../src/worker.mjs';
+import worker, { createWorker, parseInput, resolveInput, signWebhookPayload } from '../src/worker.mjs';
 
 const bvid = 'BV1LwhB65E8e';
 const digits = new TextEncoder().encode('123456789'), greeting = new TextEncoder().encode('hello world\n');
@@ -174,4 +174,77 @@ test('existing assets bypass the new behavior and unavailable catalog does not p
   }
   const failed = await worker.fetch(endpoint(bvid), { ASSETS: { fetch: async () => new Response('unavailable', { status: 503 }) } });
   assert.equal(failed.status, 503);
+});
+
+test('on-demand webhook request verifies creator, signs HMAC-SHA256 payload, and handles queued/already-collected responses', async () => {
+  const newBvid = 'BV1NewDamai1';
+  const otherBvid = 'BV1NotDamai2';
+  const hookCalls = [];
+  const mockedWorker = createWorker(async (url, init) => {
+    const target = String(url);
+    if (target.startsWith('https://api.bilibili.com/x/web-interface/view?bvid=' + newBvid)) {
+      return Response.json({ code: 0, data: { bvid: newBvid, title: '大麦哥最新一期', owner: { mid: 324213598, name: 'Michael大麦哥' }, videos: 1 } });
+    }
+    if (target.startsWith('https://api.bilibili.com/x/web-interface/view?bvid=' + otherBvid)) {
+      return Response.json({ code: 0, data: { bvid: otherBvid, title: '其他UP主视频', owner: { mid: 999999, name: '其他人' }, videos: 1 } });
+    }
+    if (target === 'https://hooks.example.com/v1/hooks/11111111-1111-4111-8111-111111111111') {
+      hookCalls.push({ url: target, headers: init.headers, body: init.body });
+      return Response.json({ deliveryId: 'del-1', runId: 'run-12345678', status: 'pending', outcome: 'accepted' }, { status: 202 });
+    }
+    return new Response('unexpected', { status: 500 });
+  });
+  const webhookEnv = {
+    ...env,
+    PAWS_WEBHOOK_URL: 'https://hooks.example.com/v1/hooks/11111111-1111-4111-8111-111111111111',
+    PAWS_WEBHOOK_TOKEN: 'tok.secretvalue1234567890',
+    PAWS_WEBHOOK_SECRET: 'hmac-secret-test-key',
+  };
+
+  // Resolve uncollected Damaige video returns canRequest: true
+  const resolveNew = await mockedWorker.fetch(endpoint(newBvid), webhookEnv);
+  assert.equal(resolveNew.status, 404);
+  const resolveNewBody = await resolveNew.json();
+  assert.equal(resolveNewBody.code, 'NOT_COLLECTED');
+  assert.equal(resolveNewBody.canRequest, true);
+  assert.equal(resolveNewBody.title, '大麦哥最新一期');
+
+  // Resolve non-Damaige video is rejected without exposing request button
+  const resolveOther = await mockedWorker.fetch(endpoint(otherBvid), webhookEnv);
+  assert.equal(resolveOther.status, 404);
+  const resolveOtherBody = await resolveOther.json();
+  assert.equal(resolveOtherBody.code, 'NOT_DAMAIGE_VIDEO');
+  assert.equal(resolveOtherBody.canRequest, undefined);
+
+  // Request non-Damaige video returns 422 and never calls Paws Webhook
+  const reqOther = await mockedWorker.fetch(new Request('https://gallery.example/api/request', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: otherBvid }),
+  }), webhookEnv);
+  assert.equal(reqOther.status, 422);
+  assert.equal(hookCalls.length, 0);
+
+  // Request valid uncollected Damaige video calls Paws Webhook with verified HMAC-SHA256 + Bearer token
+  const reqNew = await mockedWorker.fetch(new Request('https://gallery.example/api/request', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: newBvid }),
+  }), webhookEnv);
+  assert.equal(reqNew.status, 202);
+  const reqNewBody = await reqNew.json();
+  assert.equal(reqNewBody.ok, true);
+  assert.equal(reqNewBody.runId, 'run-12345678');
+  assert.equal(hookCalls.length, 1);
+  assert.equal(hookCalls[0].headers.authorization, 'Bearer tok.secretvalue1234567890');
+  const expectedSig = await signWebhookPayload('hmac-secret-test-key', hookCalls[0].body);
+  assert.equal(hookCalls[0].headers['x-damaige-signature'], expectedSig);
+  assert.match(hookCalls[0].headers['x-idempotency-key'], /^damaige-episode-BV1NewDamai1-\d{4}-\d{2}-\d{2}T\d{2}$/);
+  const sentPayload = JSON.parse(hookCalls[0].body);
+  assert.equal(sentPayload.source, 'damaige-download');
+  assert.equal(sentPayload.bvid, newBvid);
+
+  // Request already-collected video returns 200 already_collected without calling Paws Webhook
+  const reqExisting = await mockedWorker.fetch(new Request('https://gallery.example/api/request', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: bvid }),
+  }), webhookEnv);
+  assert.equal(reqExisting.status, 200);
+  assert.equal((await reqExisting.json()).status, 'already_collected');
+  assert.equal(hookCalls.length, 1);
 });

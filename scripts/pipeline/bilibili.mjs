@@ -103,8 +103,10 @@ browserStep={path:frame.path,label:'核对并采集新一期 '+${JSON.stringify(
   const result = await execute(contextCode(context) + `
 await page.goto(${JSON.stringify(url)});
 await page.waitForFunction(()=>window.__INITIAL_STATE__?.videoData && window.__playinfo__?.data?.dash && document.querySelector('video')?.readyState>=2,undefined,{timeout:45000});
-const expected=await page.url();const actual=new URL(expected),canonical=new URL(${JSON.stringify(canonical)});
-if(actual.origin!==canonical.origin||actual.pathname!==canonical.pathname||[...actual.searchParams.keys()].some(k=>k!=='vd_source'))throw new Error('作品地址或分P变化');
+const canonical=new URL(${JSON.stringify(canonical)});
+const isSameEpisodeUrl=(href)=>{try{const u=new URL(href);return u.origin===canonical.origin&&u.pathname===canonical.pathname&&[...u.searchParams.keys()].every(k=>k==='vd_source');}catch{return false;}};
+let expected=await page.url();let actual=new URL(expected);
+if(!isSameEpisodeUrl(expected))throw new Error('作品地址或分P变化');
 const selected=await page.evaluate(({bvid,uid})=>{
  const s=window.__INITIAL_STATE__,d=s.videoData,p=window.__playinfo__.data;
  if(d.bvid!==bvid||d.owner.mid!==uid||s.p!==1||d.pages.length!==1)throw new Error('作品身份不匹配或多P尚未支持');
@@ -121,7 +123,7 @@ const selected=await page.evaluate(({bvid,uid})=>{
  return {metadata:{bvid,title:d.title,author:d.owner.name,uid:d.owner.mid,cid:d.cid,page:1,source:'https://www.bilibili.com/video/'+bvid+'/',publishedAt:new Date(d.pubdate*1000).toISOString(),duration:d.duration,mediaDuration:p.timelength/1000,width:video.width,height:video.height,acquiredAt:new Date().toISOString()},audio,video};
 },${JSON.stringify({ bvid, uid: CREATOR_UID })});
 const fs=await import('node:fs/promises');
-const verifiedContext={...${JSON.stringify(context)},expectedUrl:expected,...(actual.searchParams.has('vd_source')?{bilibiliSource:actual.searchParams.get('vd_source')}:{})};
+let verifiedContext={...${JSON.stringify(context)},expectedUrl:expected,...(actual.searchParams.has('vd_source')?{bilibiliSource:actual.searchParams.get('vd_source')}:{})};
 await fs.writeFile(${JSON.stringify(join(outDir, 'browser-context.json'))},JSON.stringify(verifiedContext)+'\\n',{mode:0o600});
 const fetchReceipt={};
 for(const type of ['audio','video']){
@@ -129,7 +131,13 @@ for(const type of ['audio','video']){
  for(const url of selected[type].urls){
   attempts++;
   try{const response=await page.fetch(url,{saveAs:${JSON.stringify(outDir)}+'/'+type+'.m4s',timeout:180000});complete=response.ok;}catch{/* Only try another address of this same verified player track. */}
-  if(await page.url()!==expected)throw new Error('下载期间作品发生变化');
+  const afterUrl=await page.url();
+  if(!isSameEpisodeUrl(afterUrl))throw new Error('下载期间作品发生变化');
+  if(afterUrl!==expected){
+   expected=afterUrl;actual=new URL(expected);
+   verifiedContext={...verifiedContext,expectedUrl:expected,...(actual.searchParams.has('vd_source')?{bilibiliSource:actual.searchParams.get('vd_source')}:{})};
+   await fs.writeFile(${JSON.stringify(join(outDir, 'browser-context.json'))},JSON.stringify(verifiedContext)+'\\n',{mode:0o600});
+  }
   if(complete)break;
  }
  if(!complete)throw new Error(type+'媒体读取失败；本次播放器提供的地址均未完成');

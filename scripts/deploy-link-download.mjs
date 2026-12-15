@@ -26,6 +26,7 @@ async function readPublicHomepage() {
   } catch { throw new Error('正式首页单次读取未完成；未自动重试。'); }
 }
 const same = (actual, expected, message) => assert(isDeepStrictEqual(actual, expected), message);
+const allowedSecretNames = new Set(['PAWS_WEBHOOK_URL', 'PAWS_WEBHOOK_TOKEN', 'PAWS_WEBHOOK_SECRET']);
 const bindingsFor = config => config.main ? [{ name: 'ASSETS', type: 'assets' }] : [];
 
 export async function createAssetHasher() {
@@ -99,9 +100,15 @@ export function validateCloudSettings(settings, config) {
   // Only compare names/types: an unexpected secret binding must never be printed.
   const bindings = settings.bindings ?? [];
   assert(Array.isArray(bindings), '云端绑定结构不正确。');
-  assert(bindings.every(binding => binding?.type === 'assets' && binding.name === 'ASSETS'),
+  const isAllowedBinding = binding => {
+    if (binding?.type === 'assets' && binding.name === 'ASSETS') return true;
+    if (config.main && binding?.type === 'secret_text' && allowedSecretNames.has(binding.name)) return true;
+    return false;
+  };
+  assert(bindings.every(isAllowedBinding),
     '发现预期之外的绑定；停止且不输出绑定值。');
-  same(bindings.map(({ name, type }) => ({ name, type })), bindingsFor(config), '云端绑定与基线快照不一致。');
+  const nonSecret = bindings.filter(binding => binding.type !== 'secret_text');
+  same(nonSecret.map(({ name, type }) => ({ name, type })), bindingsFor(config), '云端绑定与基线快照不一致。');
 }
 
 const preservedSettings = settings => Object.fromEntries([
@@ -126,6 +133,7 @@ export function buildUploadMetadata(config, completion, headers, settings = {}) 
   if (config.main) {
     metadata.main_module = 'worker.mjs';
     metadata.bindings = bindingsFor(config);
+    metadata.keep_bindings = ['secret_text'];
   }
   // Match Wrangler's assets-only upload form on rollback (no main_module or bindings).
   for (const key of ['compatibility_flags', 'logpush', 'observability', 'placement', 'limits',

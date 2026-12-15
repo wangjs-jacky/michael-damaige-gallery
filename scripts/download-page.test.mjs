@@ -131,8 +131,13 @@ function createPage(options = {}) {
       requests.push({ url, init });
       if (url === '/api/resolve') {
         const input = JSON.parse(init.body).input;
+        if (options.resolveResponse) return options.resolveResponse(input);
         const body = options.resolve?.(input) ?? { ...collection, ...options.collection };
         return Response.json(body);
+      }
+      if (url === '/api/request') {
+        const input = JSON.parse(init.body).input;
+        return options.requestGenerate ? options.requestGenerate(input) : Response.json({ ok: false }, { status: 503 });
       }
       return options.download?.(url, init) ?? zipResponse();
     },
@@ -152,6 +157,9 @@ function createPage(options = {}) {
       await dispatch('#video-link', 'input').done;
     },
     clickDownload: () => dispatch('#download', 'click'),
+    clickRequestGenerate: () => dispatch('#request-generate', 'click'),
+    clickRecheck: () => dispatch('#recheck-collected', 'click'),
+    timerCount: () => timers.size,
     fireTimer(milliseconds) {
       const pending = [...timers].find(([, timer]) => timer.milliseconds === milliseconds);
       assert(pending, `expected a pending ${milliseconds} ms timer`);
@@ -362,3 +370,52 @@ for (const [name, options] of [
     assert.doesNotMatch(app.element('#download-note').textContent, /已校验/);
   });
 }
+
+test('uncollected Damaige video shows explicit request button, posts /api/request, and uses manual recheck without polling', { timeout: 2000 }, async () => {
+  let collected = false;
+  const app = createPage({
+    resolveResponse(input) {
+      if (!collected) {
+        return Response.json({
+          code: 'NOT_COLLECTED',
+          bvid: input,
+          title: '未收录的大麦哥视频',
+          canRequest: true,
+          sourceUrl: `https://www.bilibili.com/video/${input}/`,
+          message: '这期视频暂未收录。',
+        }, { status: 404 });
+      }
+      return Response.json({ ...collection, bvid: input, title: '未收录的大麦哥视频' });
+    },
+    requestGenerate(input) {
+      return Response.json({
+        ok: true,
+        status: 'pending',
+        outcome: 'accepted',
+        bvid: input,
+        runId: 'abcdef12-0000-4000-8000-000000000000',
+        message: '已触发本机后台自动提取视频。',
+      }, { status: 202 });
+    },
+  });
+  await app.submit(otherBvid);
+  assert.equal(app.element('#result').hidden, true);
+  assert.equal(app.element('#request-card').hidden, false);
+  assert.equal(app.element('#request-title').textContent, '未收录的大麦哥视频');
+  assert.equal(app.element('#request-generate').hidden, false);
+  assert.equal(app.element('#recheck-collected').hidden, true);
+
+  await app.clickRequestGenerate().done;
+  assert.equal(app.requests.map(r => r.url).join(','), '/api/resolve,/api/request');
+  assert.equal(app.element('#request-generate').hidden, true);
+  assert.equal(app.element('#recheck-collected').hidden, false);
+  assert.match(app.element('#request-meta').textContent, /abcdef12/);
+  assert.equal(app.timerCount(), 0, 'no polling timers may be scheduled after requesting generation');
+
+  collected = true;
+  await app.clickRecheck().done;
+  await app.finishAutomaticActions();
+  assert.equal(app.element('#request-card').hidden, true);
+  assert.equal(app.element('#result').hidden, false);
+  assert.equal(app.element('#result-title').textContent, '未收录的大麦哥视频');
+});

@@ -1,7 +1,8 @@
 const $ = selector => document.querySelector(selector);
 const input = $('#video-link'), form = $('#download-form'), feedback = $('#feedback'), result = $('#result'), submit = $('#resolve');
+const requestCard = $('#request-card'), requestButton = $('#request-generate'), recheckButton = $('#recheck-collected');
 const storageKey = 'damaige.contact-gallery.theme.v1';
-let controller, downloadController, collection, revision = 0, autoDownload = false;
+let controller, downloadController, requestController, collection, pendingRequest = null, revision = 0, autoDownload = false;
 
 function setTheme(mode) {
   document.documentElement.dataset.theme = mode;
@@ -28,10 +29,56 @@ function busy(value) {
   submit.disabled = value;
   submit.textContent = value ? '正在查找…' : '获取图集 →';
 }
+function resetRequestCard() {
+  requestController?.abort();
+  pendingRequest = null;
+  if (requestCard) requestCard.hidden = true;
+  if (requestButton) {
+    requestButton.disabled = false;
+    requestButton.hidden = false;
+    requestButton.textContent = '提交后台自动制作图集 →';
+  }
+  if (recheckButton) recheckButton.hidden = true;
+}
+
+function showCollection(body, startDownload) {
+  resetRequestCard();
+  collection = body;
+  $('#result-title').textContent = body.title;
+  $('#result-meta').textContent = `${body.imageCount} 张原图 · ${(body.bytes / 1000000).toFixed(1)} MB · ${body.bvid}`;
+  $('#download').href = body.downloadUrl;
+  $('#download').download = body.bvid + '.zip';
+  $('#read').href = body.readUrl;
+  $('#download-note').textContent = 'ZIP 包解压后，即可保存原图。';
+  status('');
+  result.hidden = false;
+  $('#download').focus({ preventScroll: true });
+  result.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  if (startDownload) $('#download').click();
+}
+
+function showRequestCard(body) {
+  pendingRequest = { bvid: body.bvid, title: body.title || '', sourceUrl: body.sourceUrl || `https://www.bilibili.com/video/${body.bvid}/` };
+  $('#request-label').textContent = '暂未收录 · 可自动制作';
+  $('#request-title').textContent = body.title || body.bvid;
+  $('#request-meta').textContent = `${body.bvid} · 未在已有图集中找到`;
+  $('#request-source').href = pendingRequest.sourceUrl;
+  $('#request-note').textContent = '提交后将通过 Paws 触发本机提取视频、转写字幕并生成原画面长图（约 2–5 分钟）。';
+  requestButton.disabled = false;
+  requestButton.hidden = false;
+  requestButton.textContent = '提交后台自动制作图集 →';
+  recheckButton.hidden = true;
+  status('');
+  requestCard.hidden = false;
+  requestButton.focus({ preventScroll: true });
+  requestCard.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+}
+
 input.addEventListener('input', () => {
   revision++;
   controller?.abort();
   downloadController?.abort();
+  resetRequestCard();
   $('#download').removeAttribute('aria-disabled');
   $('#download').textContent = '下载整期图片 ↓';
   collection = null;
@@ -45,6 +92,7 @@ form.addEventListener('submit', async event => {
   const startDownload = autoDownload;
   autoDownload = false;
   downloadController?.abort();
+  resetRequestCard();
   $('#download').removeAttribute('aria-disabled');
   $('#download').textContent = '下载整期图片 ↓';
   collection = null;
@@ -60,22 +108,67 @@ form.addEventListener('submit', async event => {
     const response = await fetch('/api/resolve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: value }), signal: controller.signal });
     const body = await response.json();
     if (current !== revision) return;
-    if (!response.ok) { status(body.message || '暂时无法获取图集，请稍后再试。', response.status === 400); return; }
-    collection = body;
-    $('#result-title').textContent = body.title;
-    $('#result-meta').textContent = `${body.imageCount} 张原图 · ${(body.bytes / 1000000).toFixed(1)} MB · ${body.bvid}`;
-    $('#download').href = body.downloadUrl;
-    $('#download').download = body.bvid + '.zip';
-    $('#read').href = body.readUrl;
-    $('#download-note').textContent = 'ZIP 包解压后，即可保存原图。';
-    status('');
-    result.hidden = false;
-    $('#download').focus({ preventScroll: true });
-    result.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-    if (startDownload) $('#download').click();
+    if (!response.ok) {
+      if (response.status === 404 && body.code === 'NOT_COLLECTED' && body.canRequest && body.bvid) {
+        showRequestCard(body);
+        return;
+      }
+      status(body.message || '暂时无法获取图集，请稍后再试。', response.status === 400);
+      return;
+    }
+    showCollection(body, startDownload);
   } catch (error) {
     if (current === revision && error.name !== 'AbortError') status('网络连接失败，请检查网络后重新获取。');
   } finally { if (current === revision) busy(false); }
+});
+
+requestButton?.addEventListener('click', async () => {
+  if (!pendingRequest || requestButton.disabled) return;
+  const target = pendingRequest, current = revision;
+  requestController?.abort();
+  requestController = new AbortController();
+  requestButton.disabled = true;
+  requestButton.textContent = '正在提交后台制作…';
+  $('#request-note').textContent = '正在通过 Paws Webhook 通知本机执行端…';
+  try {
+    const response = await fetch('/api/request', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: target.bvid }),
+      signal: requestController.signal,
+    });
+    const body = await response.json();
+    if (current !== revision) return;
+    if (response.status === 200 && body.status === 'already_collected') {
+      showCollection(body, false);
+      return;
+    }
+    if (response.status === 202 && body.ok) {
+      const tag = body.outcome === 'queued' ? '已加入后台制作队列' : body.outcome === 'duplicate' ? '已在后台制作中' : '已触发本机后台制作';
+      const ref = typeof body.runId === 'string' && body.runId ? ` · 任务 ${body.runId.slice(0, 8)}` : '';
+      $('#request-label').textContent = tag;
+      $('#request-meta').textContent = `${body.bvid}${ref}`;
+      $('#request-note').textContent = body.message || '已提交本机后台制作，完成后可点击下方按钮重新检查。';
+      requestButton.hidden = true;
+      recheckButton.hidden = false;
+      recheckButton.focus({ preventScroll: true });
+      return;
+    }
+    requestButton.disabled = false;
+    requestButton.textContent = '提交后台自动制作图集 →';
+    $('#request-note').textContent = body.message || '提交失败，请稍后重试。';
+  } catch (error) {
+    if (current === revision && error.name !== 'AbortError') {
+      requestButton.disabled = false;
+      requestButton.textContent = '提交后台自动制作图集 →';
+      $('#request-note').textContent = '网络连接失败，请检查网络后重新提交。';
+    }
+  }
+});
+
+recheckButton?.addEventListener('click', () => {
+  if (!input.value.trim() && pendingRequest?.bvid) input.value = pendingRequest.bvid;
+  form.requestSubmit();
 });
 
 function archiveEntries(selected) {
@@ -199,7 +292,7 @@ $('#copy-example').addEventListener('click', async () => {
 const params = new URLSearchParams(location.search);
 const initial = params.get('video') ?? params.get('bvid') ?? params.get('url');
 if (initial) input.value = initial.slice(0, 4096);
-if (params.has('bvid')) status('这期视频暂未收录。你可以返回作品墙浏览已有图集。');
+if (params.has('bvid')) status('这期视频暂未收录。点击「获取图集 →」可检查并提交后台自动制作。');
 if (params.get('error') === 'invalid') status('下载链接格式不正确，请粘贴原始 B 站视频链接。', true);
 if (params.get('auto') === '1' && /^BV1[A-Za-z0-9]{9}$/.test(params.get('video') ?? '')) {
   autoDownload = true;

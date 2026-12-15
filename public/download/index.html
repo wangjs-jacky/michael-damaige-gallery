@@ -36,12 +36,19 @@
       <div class="result-actions"><a id="download" class="button primary" download>下载整期图片 <span aria-hidden="true">↓</span></a><a id="read" class="button">先看图集</a></div>
       <p class="download-note" id="download-note">ZIP 包解压后，即可保存原图。</p>
     </article>
+    <article id="request-card" aria-labelledby="request-title" hidden>
+      <p class="result-label" id="request-label">暂未收录</p>
+      <h2 id="request-title"></h2>
+      <p class="result-meta" id="request-meta"></p>
+      <div class="result-actions"><button class="primary" id="request-generate" type="button">提交后台自动制作图集 <span aria-hidden="true">→</span></button><button id="recheck-collected" type="button" hidden>重新检查是否已收录</button><a id="request-source" class="button" target="_blank" rel="noopener noreferrer">去 B 站查看原视频 ↗</a></div>
+      <p class="download-note" id="request-note">提交后将通过 Paws 触发本机提取视频、转写字幕并生成原画面长图（约 2–5 分钟）。</p>
+    </article>
     <details class="guide">
       <summary>在电脑上，改一下域名就能下载</summary>
       <p>把视频网址中的 <code>www.bilibili.com</code> 换成 <code>damaige.paws.rodeo</code>，保留后面的 <code>/video/BV…/</code>。</p>
       <div class="example"><span>例如，这期视频的下载链接</span><code id="direct-example">https://damaige.paws.rodeo/video/BV1LwhB65E8e/</code><button type="button" id="copy-example">复制示例链接</button></div>
     </details>
-    <p class="scope-note">仅下载已收录的图片集，未收录的视频不会自动生成。<br>画面与原话归 Michael大麦哥所有，<a href="https://space.bilibili.com/324213598" target="_blank" rel="noopener noreferrer">去 B 站支持原作者 ↗</a></p>
+    <p class="scope-note">已收录的视频可直接打包下载原图；未收录的大麦哥单 P 视频可提交后台自动提取并收录。<br>画面与原话归 Michael大麦哥所有，<a href="https://space.bilibili.com/324213598" target="_blank" rel="noopener noreferrer">去 B 站支持原作者 ↗</a></p>
   </main>
 </body>
 </html>

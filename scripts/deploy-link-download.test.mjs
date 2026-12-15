@@ -68,6 +68,15 @@ test('只允许下载页追加再验证/no-transform，保留旧图集缓存与�
 test('云端基线须匹配当前静态或模块状态，意外秘密绑定不进入错误内容', () => {
   validateCloudSettings(settings, baseline);
   validateCloudSettings({ ...settings, bindings: [{ name: 'ASSETS', type: 'assets' }] }, moduleConfig());
+  validateCloudSettings({
+    ...settings,
+    bindings: [
+      { name: 'ASSETS', type: 'assets' },
+      { name: 'PAWS_WEBHOOK_URL', type: 'secret_text' },
+      { name: 'PAWS_WEBHOOK_TOKEN', type: 'secret_text' },
+      { name: 'PAWS_WEBHOOK_SECRET', type: 'secret_text' },
+    ],
+  }, moduleConfig());
   assert.throws(() => validateCloudSettings(settings, moduleConfig()));
   assert.throws(() => validateCloudSettings({ ...settings, compatibility_flags: ['nodejs_compat'] }, baseline));
   try {
@@ -83,6 +92,7 @@ test('模块上传连接完整资源集、原响应头及 ASSETS，不引入其�
   const metadata = buildUploadMetadata(moduleConfig(), 'fake-completion', 'frozen-headers', settings);
   assert.equal(metadata.main_module, 'worker.mjs');
   assert.deepEqual(metadata.bindings, [{ name: 'ASSETS', type: 'assets' }]);
+  assert.deepEqual(metadata.keep_bindings, ['secret_text']);
   assert.equal(metadata.assets.jwt, 'fake-completion');
   assert.equal(metadata.assets.config._headers, 'frozen-headers');
   assert.deepEqual(metadata.assets.config.run_worker_first, ['/api/*', '/video/*', '/download/BV*']);
