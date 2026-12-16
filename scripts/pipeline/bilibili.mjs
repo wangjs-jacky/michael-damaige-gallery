@@ -61,6 +61,26 @@ export function selectNewVideos(videos, knownBvids, knownPublications, now = Dat
     knownBoundaryFound: dated.some(v => known.has(v.bvid) && v.publishedDay <= cutoffDay) };
 }
 
+export function discoverFromEntries(entries, { knownBvids = [], knownPublications, now = Date.now(), scope = '当前最新投稿页（AI兜底查新）' } = {}) {
+  const list = Array.isArray(entries) ? entries : entries?.videos;
+  if (!Array.isArray(list) || !list.length) throw new Error('外部查新结果缺少可核对的视频列表');
+  const seen = new Set(), videos = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') throw new Error('外部查新条目格式无效');
+    const bvid = typeof item.bvid === 'string' ? item.bvid.trim() : '';
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    const dateLabel = typeof item.dateLabel === 'string' ? item.dateLabel.trim() : '';
+    if (!BVID.test(bvid)) throw new Error('外部查新包含无效 BV 号');
+    if (!title) throw new Error(`外部查新条目 ${bvid} 缺少标题`);
+    if (!dateLabel) throw new Error(`外部查新条目 ${bvid} 缺少投稿日期`);
+    if (seen.has(bvid)) continue;
+    seen.add(bvid);
+    videos.push({ bvid, title, dateLabel, source: `https://www.bilibili.com/video/${bvid}/` });
+  }
+  const resolvedScope = typeof entries?.scope === 'string' && entries.scope.trim() ? entries.scope.trim() : scope;
+  return { observed: videos.length, scope: resolvedScope, ...selectNewVideos(videos, knownBvids, knownPublications, now) };
+}
+
 export async function discoverLatest(context, { knownBvids = [], knownPublications, now = Date.now(), ...options } = {}) {
   const url = `https://space.bilibili.com/${CREATOR_UID}/upload/video`;
   const result = await execute(contextCode(context) + `

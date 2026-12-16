@@ -40,11 +40,15 @@ flowchart LR
 npm run pipeline -- discover --config /private/gallery-config.json
 npm run sync -- --config /private/gallery-config.json
 npm run sync -- --config /private/gallery-config.json --apply
+# 固定查新因页面改版失败时，由 AI 经 Ego 读取投稿页并回传给同一条确定性流水线：
+npm run sync -- --config /private/gallery-config.json --discovered /private/ai-discovery-input.json --apply
 npm run pipeline -- process --config /private/gallery-config.json --bvid BV1ttykzFERD --apply
 npm run pipeline -- status --config /private/gallery-config.json
 # 只读核对上次结果不明的发布，不重发：
 npm run pipeline -- reconcile --config /private/gallery-config.json --bvid BV1ttykzFERD
 ```
+
+定时任务推荐采用“固定脚本优先 + AI 查新兜底”两级策略：先运行固定 `sync --apply` 保证常规场景零漂移；仅当失败发生在查新（discovery）阶段（如 B 站改版导致选择器失效或地址参数变化）时，才由 AI 通过 `ego-ops`（`bilibili/read-creator-videos`）与 `ego-browser` 观察页面提取 `[{ bvid, title, dateLabel }]`，写入私有 JSON 并交回 `sync --discovered <file> --apply` 继续复用上海日期边界、置顶保护、逐期制卡与增量上线，同时汇报脚本失败原因与修复建议。若失败发生在画质门禁、多 P 校验或发布对账阶段，必须原样停止并汇报，不得绕过。
 
 默认只生成独立冻结快照。`--apply` 才逐期部署。一次运行只有一个处理锁，没有周期查新、任务状态轮询、Cron 或 Alarm。后台触发方式仍需遵循当前用户约定；本实现不等于已经安装无人值守的定时服务，网页也尚未接入生成任务后端。
 

@@ -5,7 +5,7 @@ import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readdir } from 'node:fs/promises';
 import { readJSON, writeJSON, run, withLock, unlock, safeError } from './io.mjs';
-import { openBrowser, discoverLatest, finishBrowser, BVID } from './bilibili.mjs';
+import { openBrowser, discoverLatest, discoverFromEntries, finishBrowser, BVID } from './bilibili.mjs';
 import { processEpisode } from './episode.mjs';
 
 const projectRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -59,7 +59,7 @@ export async function publishEpisode(config, job, apply, signal) {
 
 async function main() {
   if (!options.config) {
-    console.log('用法：node scripts/pipeline/cli.mjs discover|sync|process|status|reconcile|unlock --config 私有配置.json [--bvid BV…] [--episode-dir 资料目录 --prepared] [--apply]\n默认仅生成独立冻结快照；--apply 在每一期完成后增量发布。没有定时检查或状态轮询。'); return;
+    console.log('用法：node scripts/pipeline/cli.mjs discover|sync|process|status|reconcile|unlock --config 私有配置.json [--discovered 查新结果.json] [--bvid BV…] [--episode-dir 资料目录 --prepared] [--apply]\n默认仅生成独立冻结快照；--apply 在每一期完成后增量发布。没有定时检查或状态轮询。'); return;
   }
   const config = await readJSON(resolve(options.config));
   for (const key of ['dataRoot', 'deploymentRoot', 'baselineRelease', 'videoCardsSkill', 'whisperPython', 'renderPython', 'font']) assert(typeof config[key] === 'string' && config[key].startsWith('/'), `缺少配置 ${key}`);
@@ -92,6 +92,7 @@ async function main() {
     try {
       let videos;
       if (command === 'process') {
+        assert(!options.discovered, 'process 命令不接受 --discovered');
         assert(BVID.test(options.bvid), '缺少有效 --bvid');
         let baseline = config.baselineRelease;
         try { baseline = (await readJSON(join(config.dataRoot, 'current-release.json'))).path; } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -99,12 +100,19 @@ async function main() {
         videos = [{ bvid: options.bvid }];
       }
       else {
-        if (!context) { context = await openBrowser({ runId: 'damaige-sync-' + randomUUID(), signal: controller.signal }); created = true; }
         let baseline = config.baselineRelease;
         try { baseline = (await readJSON(join(config.dataRoot, 'current-release.json'))).path; } catch (e) { if (e.code !== 'ENOENT') throw e; }
         const catalog = await readJSON(join(baseline, 'public/catalog.json'));
         const publication = await readJSON(join(baseline, 'public/video-publish-dates.json'));
-        const discovery = await discoverLatest(context, { knownBvids: catalog.videos.map(v => v.bvid), knownPublications: publication.videos, signal: controller.signal }); context = discovery.context;
+        let discovery;
+        if (options.discovered) {
+          const supplied = await readJSON(resolve(options.discovered));
+          discovery = discoverFromEntries(supplied, { knownBvids: catalog.videos.map(v => v.bvid), knownPublications: publication.videos });
+        } else {
+          if (!context) { context = await openBrowser({ runId: 'damaige-sync-' + randomUUID(), signal: controller.signal }); created = true; }
+          discovery = await discoverLatest(context, { knownBvids: catalog.videos.map(v => v.bvid), knownPublications: publication.videos, signal: controller.signal });
+          context = discovery.context;
+        }
         await writeJSON(join(config.dataRoot, 'discovery.json'), discovery);
         let pending = [];
         try { pending = (await readJSON(join(config.dataRoot, 'pending.json'))).videos; } catch (e) { if (e.code !== 'ENOENT') throw e; }
